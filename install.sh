@@ -3,49 +3,327 @@ set -euo pipefail
 
 REPO="RackRunner1/ToolsBoXApp"
 
+UI_OPEN=0
+UI_TTY=0
+[ -t 1 ] && UI_TTY=1
+
+TMP=""
+SPINNER_PID=""
+SPINNER_LABEL=""
+SPINNER_WIDTH=0
+MENU_STTY=""
+MENU_CURSOR_HIDDEN=0
+MENU_ACTIVE=0
+MENU_LINES=0
+SELECTED_INDEX=0
+
+ui_intro() {
+  printf '┌  %s\n' "$1"
+  UI_OPEN=1
+}
+
+ui_sep() {
+  printf '│\n'
+}
+
+ui_step() {
+  ui_sep
+  printf '●  %s\n' "$*"
+}
+
+ui_success() {
+  ui_sep
+  printf '◇  %s\n' "$*"
+}
+
+ui_outro() {
+  ui_sep
+  printf '└  %s\n' "$*"
+  UI_OPEN=0
+}
+
+ui_warn() {
+  printf '│\n▲  %s\n' "$*" >&2
+}
+
+ui_failure() {
+  printf '│\n■  %s\n│\n└  %s\n' "$1" "$2" >&2
+}
+
 die() {
-  if [ "${BAR_ACTIVE:-0}" -eq 1 ]; then bar_done; fi
-  printf 'install.sh: %s\n' "$*" >&2; exit 1;
-}
-warn() { printf 'install.sh: warning: %s\n' "$*" >&2; }
-
-BANNER='████████╗ ██████╗  ██████╗ ██╗     ███████╗██████╗  ██████╗ ██╗  ██╗ █████╗ ██████╗ ██████╗
-╚══██╔══╝██╔═══██╗██╔═══██╗██║     ██╔════╝██╔══██╗██╔═══██╗╚██╗██╔╝██╔══██╗██╔══██╗██╔══██╗
-   ██║   ██║   ██║██║   ██║██║     ███████╗██████╔╝██║   ██║ ╚███╔╝ ███████║██████╔╝██████╔╝
-   ██║   ██║   ██║██║   ██║██║     ╚════██║██╔══██╗██║   ██║ ██╔██╗ ██╔══██║██╔═══╝ ██╔═══╝
-   ██║   ╚██████╔╝╚██████╔╝███████╗███████║██████╔╝╚██████╔╝██╔╝ ██╗██║  ██║██║     ██║
-   ╚═╝    ╚═════╝  ╚═════╝ ╚══════╝╚══════╝╚═════╝  ╚═════╝ ╚═╝  ╚═╝╚═╝  ╚═╝╚═╝     ╚═╝'
-
-print_banner() {
-  if [ "${BANNER_PRINTED:-0}" -eq 1 ]; then return; fi
-  BANNER_PRINTED=1
-  printf '\n\n%s\n\n' "$(printf '%s' "$BANNER" | sed 's/^/    /')"
-}
-
-BAR_W=30
-BAR_ACTIVE=0
-TTY_OUT=0
-[ -t 1 ] && TTY_OUT=1
-
-bar_draw() {
-  local pct=$1 filled empty i bar
-  [ "$pct" -gt 100 ] && pct=100
-  filled=$(( pct * BAR_W / 100 )); empty=$(( BAR_W - filled )); bar=""
-  i=0; while [ "$i" -lt "$filled" ]; do bar="${bar}█"; i=$((i+1)); done
-  i=0; while [ "$i" -lt "$empty" ]; do bar="${bar}░"; i=$((i+1)); done
-  if [ "$TTY_OUT" -eq 1 ]; then
-    printf '\r%s %3d%%' "$bar" "$pct"
+  spinner_abort
+  menu_restore
+  if [ "${UI_OPEN:-0}" -eq 1 ]; then
+    ui_failure "$*" "Installation failed"
   else
-    printf '%s %3d%%\n' "$bar" "$pct"
+    printf 'install.sh: %s\n' "$*" >&2
   fi
-  BAR_ACTIVE=1
+  exit 1
 }
 
-bar_done() {
-  if [ "$TTY_OUT" -eq 1 ]; then
-    printf '\r%*s\r' 40 ''
+spinner_abort() {
+  if [ -n "${SPINNER_PID:-}" ]; then
+    kill "$SPINNER_PID" 2>/dev/null || true
+    wait "$SPINNER_PID" 2>/dev/null || true
+    SPINNER_PID=""
+    if [ "$UI_TTY" -eq 1 ]; then
+      printf '\r\033[2K'
+    fi
   fi
-  BAR_ACTIVE=0
+}
+
+spinner_start() {
+  SPINNER_LABEL="$1"
+  if [ "$UI_TTY" -ne 1 ]; then
+    ui_sep
+    printf '●  %s\n' "$SPINNER_LABEL"
+    return 0
+  fi
+  ui_sep
+  SPINNER_WIDTH=$((3 + ${#SPINNER_LABEL} + 4))
+  (
+    frames=(◐ ◓ ◑ ◒)
+    i=0
+    while :; do
+      printf '●  %s %s' "$SPINNER_LABEL" "${frames[$i]}"
+      sleep 0.08
+      printf '\r%*s\r' "$SPINNER_WIDTH" ''
+      i=$(( (i + 1) % 4 ))
+    done
+  ) &
+  SPINNER_PID=$!
+}
+
+spinner_stop() {
+  if [ -z "${SPINNER_PID:-}" ]; then
+    return 0
+  fi
+  kill "$SPINNER_PID" 2>/dev/null || true
+  wait "$SPINNER_PID" 2>/dev/null || true
+  SPINNER_PID=""
+  if [ "$UI_TTY" -eq 1 ]; then
+    printf '\r\033[2K●  %s\n' "$SPINNER_LABEL"
+  fi
+}
+
+menu_restore() {
+  if [ -n "${MENU_STTY:-}" ]; then
+    stty "$MENU_STTY" </dev/tty 2>/dev/null || true
+    MENU_STTY=""
+  fi
+  if [ "${MENU_CURSOR_HIDDEN:-0}" -eq 1 ]; then
+    printf '\033[?25h'
+    MENU_CURSOR_HIDDEN=0
+  fi
+  MENU_ACTIVE=0
+}
+
+menu_interrupt() {
+  local code="${1:-130}"
+  if [ "${MENU_ACTIVE:-0}" -eq 1 ]; then
+    menu_restore
+    printf '\033[%dA\r\033[J' "${MENU_LINES:-0}"
+    printf '▲  Installation cancelled\n'
+    ui_outro "Done"
+  fi
+  exit "$code"
+}
+
+cleanup() {
+  menu_restore
+  spinner_abort
+  if [ -n "${TMP:-}" ] && [ -d "${TMP:-}" ]; then
+    rm -rf "$TMP"
+  fi
+}
+
+trap cleanup EXIT
+trap 'menu_interrupt 130' INT
+trap 'menu_interrupt 143' TERM
+
+# Sets SELECTED_INDEX and replaces the selector with a "Selected Option" line.
+# Arrow keys move the lit dot, Enter confirms, Esc/q cancels.
+select_option() {
+  local question="$1"
+  shift
+  local options=("$@")
+  local count=${#options[@]}
+  local selected=0
+  local saved_stty=""
+  local interactive=0
+
+  if [ "$UI_TTY" -eq 1 ] && { : </dev/tty; } 2>/dev/null; then
+    if saved_stty="$(stty -g </dev/tty 2>/dev/null)"; then
+      interactive=1
+    fi
+  fi
+
+  if [ "$interactive" -eq 0 ]; then
+    ui_sep
+    printf '◆  %s\n' "$question"
+    local i
+    for ((i = 0; i < count; i++)); do
+      printf '│  %d) %s\n' "$((i + 1))" "${options[$i]}"
+    done
+    printf '└  Choice [1-%d]: ' "$count"
+    local answer=""
+    read -r answer </dev/tty || answer=""
+    printf '\n'
+    case "$answer" in
+      '' | *[!0-9]*)
+        ui_warn "Installation cancelled"
+        ui_outro "Done"
+        exit 0
+        ;;
+    esac
+    if [ "$answer" -lt 1 ] || [ "$answer" -gt "$count" ]; then
+      ui_warn "Installation cancelled"
+      ui_outro "Done"
+      exit 0
+    fi
+    selected=$((answer - 1))
+    printf '◇  Selected Option: %s\n' "${options[$selected]}"
+    SELECTED_INDEX=$selected
+    return 0
+  fi
+
+  draw_options() {
+    local i marker
+    printf '◆  %s\n' "$question"
+    for ((i = 0; i < count; i++)); do
+      if [ "$i" -eq "$selected" ]; then
+        marker="●"
+      else
+        marker="○"
+      fi
+      printf '│  %s %s\n' "$marker" "${options[$i]}"
+    done
+    printf '└'
+  }
+
+  ui_sep
+  draw_options
+
+  MENU_STTY="$saved_stty"
+  MENU_LINES=$((count + 1))
+  MENU_ACTIVE=1
+  MENU_CURSOR_HIDDEN=1
+  stty -echo -icanon min 1 time 0 </dev/tty 2>/dev/null || true
+  printf '\033[?25l'
+
+  local key="" rest=""
+  while :; do
+    if ! IFS= read -rsn1 key </dev/tty; then
+      continue
+    fi
+    if [ -z "$key" ]; then
+      # `read -n 1` returns an empty value when the newline delimiter is
+      # consumed, which is how Enter arrives in non-canonical mode.
+      break
+    fi
+    case "$key" in
+      $'\r' | $'\n')
+        break
+        ;;
+      $'\033')
+        if ! IFS= read -rsn2 -t 0.1 rest </dev/tty; then
+          rest=""
+        fi
+        case "$rest" in
+          '[A' | 'OA')
+            selected=$(( (selected - 1 + count) % count ))
+            printf '\033[%dA\r\033[J' "$MENU_LINES"
+            draw_options
+            ;;
+          '[B' | 'OB')
+            selected=$(( (selected + 1) % count ))
+            printf '\033[%dA\r\033[J' "$MENU_LINES"
+            draw_options
+            ;;
+          '')
+            menu_restore
+            printf '\033[%dA\r\033[J' "$MENU_LINES"
+            printf '▲  Installation cancelled\n'
+            ui_outro "Done"
+            exit 0
+            ;;
+        esac
+        ;;
+      k | K)
+        selected=$(( (selected - 1 + count) % count ))
+        printf '\033[%dA\r\033[J' "$MENU_LINES"
+        draw_options
+        ;;
+      j | J)
+        selected=$(( (selected + 1) % count ))
+        printf '\033[%dA\r\033[J' "$MENU_LINES"
+        draw_options
+        ;;
+      q | Q)
+        menu_restore
+        printf '\033[%dA\r\033[J' "$MENU_LINES"
+        printf '▲  Installation cancelled\n'
+        ui_outro "Done"
+        exit 0
+        ;;
+    esac
+  done
+
+  menu_restore
+  printf '\033[%dA\r\033[J' "$MENU_LINES"
+  printf '◇  Selected Option: %s\n' "${options[$selected]}"
+  SELECTED_INDEX=$selected
+}
+
+ui_password() {
+  local label="$1"
+  shift
+  if [ "$UI_TTY" -ne 1 ]; then
+    ui_sep
+    printf '●  %s: ' "$label"
+    if "$@"; then
+      printf 'OK\n'
+      return 0
+    fi
+    printf 'failed\n'
+    return 1
+  fi
+  printf '│\n└  %s: ' "$label"
+  if "$@"; then
+    printf '\r\033[2K\033[1A\r\033[2K'
+    printf '●  %s: OK\n' "$label"
+    return 0
+  fi
+  printf '\r\033[2K\033[1A\r\033[2K'
+  return 1
+}
+
+require_sudo() {
+  if [ "$EXT" = ".AppImage" ] || [ "$(id -u)" -eq 0 ]; then
+    SUDO=""
+    return 0
+  fi
+  if ! command -v sudo >/dev/null 2>&1; then
+    die "Root privileges are required: run as root or install sudo."
+  fi
+  SUDO="sudo"
+  if sudo -n true 2>/dev/null; then
+    ui_step "Sudo Password: OK"
+    return 0
+  fi
+  if ui_password "Sudo Password" sudo -p '' -v; then
+    return 0
+  fi
+  die "Sudo Password: authentication failed"
+}
+
+pretty_version() {
+  local version="${1#v}"
+  if [[ "$version" =~ ^[0-9]{8}$ ]]; then
+    printf '%s.%s.%s' "${version:0:4}" "${version:4:2}" "${version:6:2}"
+  else
+    printf '%s' "$version"
+  fi
 }
 
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
@@ -63,7 +341,7 @@ GitHub release:
 Usage:
   curl -fsSL https://tbxm.org/install.sh | bash
   or:
-  curl -fsSL https://raw.githubusercontent.com/RackRunner1/ToolsBoXMachine/main/install.sh | bash
+  curl -fsSL https://gitlab.com/ToolsBoXCompany/get.tbxm.org/-/raw/main/install.sh | bash
   or:
   bash install.sh [VERSION]
 EOF
@@ -79,64 +357,46 @@ else
 fi
 
 manage_existing() {
-  if ! { : </dev/tty; } 2>/dev/null; then
-    exec tbxa update
+  local current_label="Reinstall the current version"
+  if [ -n "$INSTALLED_VERSION" ]; then
+    ui_step "ToolsBoxApp ${INSTALLED_VERSION} is already installed"
+    current_label="Reinstall the current version (${INSTALLED_VERSION})"
+  else
+    ui_step "ToolsBoxApp is already installed"
   fi
-  print_banner
-  printf '        ToolsBoXApp %s is already installed. What do you want to do?\n' "${INSTALLED_VERSION:-unknown version}"
-  printf '            1) Update to the latest version\n'
-  printf '            2) Reinstall the current version (%s)\n' "${INSTALLED_VERSION:-unknown}"
-  printf '            3) Reinstall the latest version\n'
-  printf '            4) Uninstall\n'
-  printf '        Choice [1-4]: ' >/dev/tty
-  local choice=""
-  read -r choice </dev/tty || choice=""
-  if [ "$TTY_OUT" -eq 1 ]; then
-    case "$choice" in
-      1 | 4) printf '\033[15A\033[J' >/dev/tty ;;
-      *) printf '\033[6A\033[J' >/dev/tty ;;
-    esac
-  fi
-  case "$choice" in
-    1) exec tbxa update ;;
-    2)
-      [ -n "$INSTALLED_VERSION" ] || die "cannot read the installed version (tbxa -v failed)."
+  select_option "What do you want to do?" \
+    "Update to the latest version" \
+    "$current_label" \
+    "Reinstall the latest version" \
+    "Uninstall"
+  case "$SELECTED_INDEX" in
+    0)
+      ui_outro "Done"
+      exec tbxa update
+      ;;
+    1)
+      [ -n "$INSTALLED_VERSION" ] || die "Cannot read the installed version (tbxa -v failed)."
       local y m d
       IFS=. read -r y m d <<<"$INSTALLED_VERSION"
       API_URL="https://api.github.com/repos/$REPO/releases/tags/$(printf '%s%02d%02d' "$y" "${m:-0}" "${d:-0}")"
       REINSTALL=1
       ;;
-    3) REINSTALL=1 ;;
-    4) exec tbxa uninstall ;;
-    *) echo "Cancelled."; exit 0 ;;
+    2)
+      REINSTALL=1
+      ;;
+    3)
+      ui_outro "Done"
+      exec tbxa uninstall
+      ;;
   esac
 }
-
-INSTALLED_VERSION=""
-if command -v tbxa >/dev/null 2>&1; then
-  INSTALLED_VERSION="$(tbxa -v 2>/dev/null | sed -n 's/.*ToolsBoXApp \([^)]*\))$/\1/p' || true)"
-  manage_existing
-fi
-
-print_banner
-
-if [ -z "${REINSTALL:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && { : </dev/tty; } 2>/dev/null; then
-  warn "no graphical environment detected; ToolsBoXApp is a GUI application."
-  printf 'Are you sure you want to install ToolsBoXApp? [y/N] ' >/dev/tty
-  answer=""
-  read -r answer </dev/tty || answer=""
-  case "$answer" in
-    y | Y | yes | YES | Yes) ;;
-    *) echo "Installation cancelled."; exit 0 ;;
-  esac
-fi
 
 has_rpm_manager() {
   command -v dnf >/dev/null 2>&1 || command -v yum >/dev/null 2>&1 || command -v zypper >/dev/null 2>&1
 }
 
 fallback_appimage() {
-  warn "$* ; falling back to the AppImage."
+  ui_warn "$*; falling back to the AppImage."
   printf '%s' ".AppImage"
 }
 
@@ -191,37 +451,97 @@ detect_ext() {
   esac
 
   if command -v apt-get >/dev/null 2>&1; then
-    warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .deb via apt-get."
+    ui_warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .deb via apt-get."
     printf '%s' ".deb"
   elif has_rpm_manager; then
-    warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .rpm."
+    ui_warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .rpm."
     printf '%s' ".rpm"
   elif command -v pacman >/dev/null 2>&1; then
-    warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .pkg.tar.zst via pacman."
+    ui_warn "/etc/os-release did not identify the distro (ID='${id:-?}'); guessing .pkg.tar.zst via pacman."
     printf '%s' ".pkg.tar.zst"
   else
     fallback_appimage "unsupported distribution (ID='${id:-?}')"
   fi
 }
-EXT="$(detect_ext)"
 
-if [ "$EXT" = ".AppImage" ]; then
-  SUDO=""
-elif [ "$(id -u)" -ne 0 ]; then
-  command -v sudo >/dev/null 2>&1 || die "root privileges are required: run as root or install sudo."
-  if sudo -n true 2>/dev/null; then
-    PROMPTED=0
-  else
-    sudo -v || die "sudo authentication failed."
-    PROMPTED=1
-  fi
-  if [ "$PROMPTED" -eq 1 ] && [ "$TTY_OUT" -eq 1 ]; then
-    printf '\e[F\e[K'
-  fi
-  SUDO="sudo"
-else
-  SUDO=""
+detect_manager() {
+  case "$EXT" in
+    .deb)
+      printf '%s' "apt-get"
+      ;;
+    .rpm)
+      if command -v dnf >/dev/null 2>&1; then
+        printf '%s' "dnf"
+      elif command -v yum >/dev/null 2>&1; then
+        printf '%s' "yum"
+      else
+        printf '%s' "zypper"
+      fi
+      ;;
+    .pkg.tar.zst)
+      printf '%s' "pacman"
+      ;;
+    *)
+      printf '%s' ""
+      ;;
+  esac
+}
+
+method_label() {
+  case "$EXT" in
+    .deb)
+      printf '%s' "Debian package (apt-get)"
+      ;;
+    .rpm)
+      printf 'RPM package (%s)' "$MANAGER"
+      ;;
+    .pkg.tar.zst)
+      printf '%s' "Arch package (pacman)"
+      ;;
+    .AppImage)
+      printf '%s' "AppImage (portable)"
+      ;;
+    *)
+      printf '%s' "$EXT"
+      ;;
+  esac
+}
+
+# --- main ---
+
+INSTALLED_VERSION=""
+HAS_TBXA=0
+if command -v tbxa >/dev/null 2>&1; then
+  HAS_TBXA=1
+  INSTALLED_VERSION="$(tbxa -v 2>/dev/null | sed -n 's/.*ToolsBo[Xx]App \([^)]*\))$/\1/p' || true)"
 fi
+
+if [ "$HAS_TBXA" -eq 1 ] && ! { : </dev/tty; } 2>/dev/null; then
+  exec tbxa update
+fi
+
+if [ "$HAS_TBXA" -eq 1 ]; then
+  # Neutral title: the menu below can update, reinstall or uninstall.
+  ui_intro "ToolsBoxApp"
+  manage_existing
+else
+  ui_intro "Install"
+fi
+
+if [ -z "${REINSTALL:-}" ] && [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && { : </dev/tty; } 2>/dev/null; then
+  ui_warn "No graphical environment detected; ToolsBoxApp is a GUI application."
+  select_option "Continue anyway?" "Yes" "No"
+  if [ "$SELECTED_INDEX" -ne 0 ]; then
+    ui_outro "Done"
+    exit 0
+  fi
+fi
+
+EXT="$(detect_ext)"
+MANAGER="$(detect_manager)"
+
+ui_step "Using method: $(method_label)"
+require_sudo
 
 ARCH="$(uname -m 2>/dev/null || echo x86_64)"
 case "$ARCH" in
@@ -311,20 +631,24 @@ verify_sha256() {
   elif command -v shasum >/dev/null 2>&1; then
     actual="$(shasum -a 256 "$file" | awk '{print $1}')"
   else
-    die "checksum found but no sha256sum/shasum tool to verify it."
+    die "Checksum found but no sha256sum/shasum tool to verify it."
   fi
   expected="$(awk -v name="$asset_name" \
     '$1 ~ /^[0-9a-fA-F]{64}$/ { f=$NF; sub(/^\*/, "", f); if (f == name) { print $1; exit } }' \
     "$sums")"
-  [ -n "$expected" ] || die "no SHA-256 entry for $asset_name in the checksum asset."
+  [ -n "$expected" ] || die "No SHA-256 entry for $asset_name in the checksum asset."
   if [ "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" != \
        "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" ]; then
     die "SHA-256 mismatch for $asset_name (expected $expected, got $actual). Aborting."
   fi
 }
 
-DOC="$(fetch "$API_URL")" || die "could not reach the GitHub API (network, rate limit, or bad tag '$PINNED_VERSION'?)."
-bar_draw 10
+spinner_start "Fetching the latest release"
+if ! DOC="$(fetch "$API_URL")"; then
+  die "Could not reach the GitHub API (network, rate limit, or bad tag '${PINNED_VERSION}')."
+fi
+spinner_stop
+
 set +e
 PICK_OUT="$(printf '%s' "$DOC" | pick_asset)"
 PICK_RC="$?"
@@ -336,29 +660,40 @@ ext = os.environ["EXT"]
 doc = json.load(sys.stdin)
 print(" ".join(a.get("name", "") for a in doc.get("assets", []) if a.get("name", "").endswith(ext)))
 ' 2>/dev/null || printf '%s' "$DOC" | jq -r --arg ext "$EXT" '[.assets[] | select(.name | endswith($ext)) | .name] | join(" ")')"
-  die "no $EXT asset matches architecture '$ARCH' (pattern: $ARCH_PAT). Available $EXT assets: ${AVAIL:-<none>}. Refusing to install a foreign-arch package."
+  die "No $EXT asset matches architecture '$ARCH' (pattern: $ARCH_PAT). Available $EXT assets: ${AVAIL:-<none>}. Refusing to install a foreign-arch package."
 fi
-bar_draw 20
-read -r _ URL ASSET_NAME <<<"$PICK_OUT"
-[ -n "${URL:-}" ] || die "no $EXT asset found in this release."
+read -r TAG URL ASSET_NAME <<<"$PICK_OUT"
+[ -n "${URL:-}" ] || die "No $EXT asset found in this release."
 [ -n "${ASSET_NAME:-}" ] || ASSET_NAME="$(basename "$URL")"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/toolsboxapp-install-XXXXXX")"
-trap 'rm -rf "$TMP"' EXIT
 FILE="$TMP/$ASSET_NAME"
-download "$URL" "$FILE" || die "download failed (network issue?)."
-bar_draw 50
+
+if [ -n "${REINSTALL:-}" ]; then
+  ui_step "Reinstalling version $(pretty_version "$TAG")"
+else
+  ui_step "Installing version $(pretty_version "$TAG")"
+fi
+
+spinner_start "Downloading $ASSET_NAME"
+if ! download "$URL" "$FILE"; then
+  die "Download failed (network issue?)."
+fi
+spinner_stop
 
 CHECKSUM_INFO="$(printf '%s' "$DOC" | pick_checksum_asset || true)"
 if [ -z "$CHECKSUM_INFO" ]; then
-  die "no checksums.txt asset in this release; refusing to install an unverifiable package."
+  die "No checksums.txt asset in this release; refusing to install an unverifiable package."
 fi
 read -r CHECKSUM_URL CHECKSUM_NAME <<<"$CHECKSUM_INFO"
 SUMS="$TMP/$CHECKSUM_NAME"
-download "$CHECKSUM_URL" "$SUMS" || die "checksum download failed."
-bar_draw 65
+
+spinner_start "Verifying SHA-256 checksum"
+if ! download "$CHECKSUM_URL" "$SUMS"; then
+  die "Checksum download failed."
+fi
 verify_sha256 "$FILE" "$ASSET_NAME" "$SUMS"
-bar_draw 75
+spinner_stop
 
 install_appimage() {
   local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
@@ -383,7 +718,7 @@ install_appimage() {
     fi
   fi
   if [ "$icon_value" = "toolsboxapp" ]; then
-    warn "could not extract the icon; the menu entry will use the generic 'toolsboxapp' icon."
+    ui_warn "Could not extract the icon; the menu entry will use the generic 'toolsboxapp' icon."
   fi
 
   cat > "$desktop" <<EOF
@@ -406,25 +741,25 @@ EOF
   INSTALLED_APPIMAGE="$target"
 }
 
-bar_draw 85
+install_pkg() {
+  local label="$1"
+  shift
+  if ! "$@" >"$LOG" 2>&1; then
+    spinner_abort
+    tail -n 20 "$LOG" >&2
+    die "$label install failed (see above)."
+  fi
+}
+
 if [ "$EXT" = ".AppImage" ]; then
+  ui_step "Installing the AppImage"
   install_appimage
 else
+  spinner_start "Installing with $MANAGER"
   LOG="$TMP/pkg-manager.log"
-  install_pkg() {
-    local label="$1"; shift
-    "$@" >"$LOG" 2>&1 || { tail -n 20 "$LOG" >&2; die "$label install failed (see above)."; }
-  }
   if [ "$EXT" = ".deb" ]; then
     install_pkg apt-get $SUDO apt-get install -y ${REINSTALL:+--reinstall} "$FILE"
   elif [ "$EXT" = ".rpm" ]; then
-    if command -v dnf >/dev/null 2>&1; then
-      MANAGER="dnf"
-    elif command -v yum >/dev/null 2>&1; then
-      MANAGER="yum"
-    else
-      MANAGER="zypper"
-    fi
     if [ "$MANAGER" = "zypper" ]; then
       install_pkg zypper $SUDO "$MANAGER" --non-interactive install ${REINSTALL:+--force} --allow-unsigned-rpm "$FILE"
     elif [ -n "${REINSTALL:-}" ]; then
@@ -435,14 +770,19 @@ else
   else
     install_pkg pacman $SUDO pacman -U --noconfirm "$FILE"
   fi
+  spinner_stop
 fi
-bar_draw 100
 
-bar_done
-echo "    Welcome to ToolsBoXApp!"
-if [ "$EXT" = ".AppImage" ]; then
-  echo "    Installed: $INSTALLED_APPIMAGE"
-  echo "    Open ToolsBoXApp from your applications menu."
-  echo "    Note: tbxa/tbxm are only installed with the .deb/.rpm/.pkg packages."
-  echo "    To update, re-run this script."
+if [ -n "${REINSTALL:-}" ]; then
+  ui_success "Reinstall complete"
+else
+  ui_success "ToolsBoxApp installed"
 fi
+
+if [ "$EXT" = ".AppImage" ]; then
+  ui_step "Installed: ${INSTALLED_APPIMAGE:-$HOME/Applications/ToolsBoxApp.AppImage}"
+  ui_step "Open ToolsBoxApp from your applications menu"
+  ui_step "tbxa/tbxm are only installed by the .deb/.rpm/.pkg packages"
+fi
+
+ui_outro "Done"
