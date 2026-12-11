@@ -80,12 +80,12 @@ spinner_start() {
     return 0
   fi
   ui_sep
-  SPINNER_WIDTH=$((3 + ${#SPINNER_LABEL} + 4))
+  SPINNER_WIDTH=$((3 + ${#SPINNER_LABEL} + 2))
   (
     frames=(◐ ◓ ◑ ◒)
     i=0
     while :; do
-      printf '●  %s %s' "$SPINNER_LABEL" "${frames[$i]}"
+      printf '%s  %s' "${frames[$i]}" "$SPINNER_LABEL"
       sleep 0.08
       printf '\r%*s\r' "$SPINNER_WIDTH" ''
       i=$(( (i + 1) % 4 ))
