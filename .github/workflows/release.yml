@@ -91,12 +91,32 @@ jobs:
           RELEASE_NAME: ${{ steps.inputs.outputs.name }}
           RELEASE_TAG: ${{ steps.inputs.outputs.tag }}
           REPOSITORY: ${{ github.repository }}
+          PRERELEASE: ${{ inputs.prerelease }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          LAST_TAG="$(git for-each-ref refs/tags --sort=-creatordate --format='%(refname:short)' | head -n 1 || true)"
+          latest_release_tag() {
+            gh api --paginate --slurp "repos/${REPOSITORY}/releases?per_page=100" \
+              --jq '[.[][] | select(.draft == false)] | sort_by(.created_at) | reverse | .[0].tag_name // empty' \
+              2>/dev/null || true
+          }
+
+          if [ "$PRERELEASE" = "true" ]; then
+            # A pre-release builds on the latest release, pre-release or not.
+            LAST_TAG="$(latest_release_tag)"
+            if [ -z "$LAST_TAG" ]; then
+              # No GitHub release yet: fall back to the most recent tag.
+              LAST_TAG="$(git for-each-ref refs/tags --sort=-creatordate --format='%(refname:short)' | head -n 1 || true)"
+            fi
+          else
+            # A stable release diffs against the latest STABLE release only, so
+            # every change shipped in pre-releases in between is included.
+            LAST_TAG="$(gh api "repos/${REPOSITORY}/releases/latest" --jq '.tag_name // empty' 2>/dev/null || true)"
+          fi
+
           if [ "$LAST_TAG" = "$RELEASE_TAG" ]; then
             LAST_TAG=""
           fi
-          echo "Previous tag: ${LAST_TAG:-none}"
+          echo "Previous release tag: ${LAST_TAG:-none}"
 
           OUTPUT_FILE="$(mktemp)"
           FIX_FILE="$(mktemp)"
