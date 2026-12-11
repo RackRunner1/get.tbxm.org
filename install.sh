@@ -107,9 +107,14 @@ spinner_stop() {
 }
 
 menu_restore() {
+  # Keep MENU_STTY: bash's `read -n`/`-s` snapshots the terminal state when it
+  # starts and re-applies that snapshot when the builtin unwinds. On Ctrl+C,
+  # that re-apply can happen *after* this function, which re-disables echo and
+  # leaves the user typing blind. The EXIT trap (cleanup) therefore re-applies
+  # MENU_STTY one last time to guarantee a usable terminal. Clearing it here
+  # would make that final restore a no-op.
   if [ -n "${MENU_STTY:-}" ]; then
     stty "$MENU_STTY" </dev/tty 2>/dev/null || true
-    MENU_STTY=""
   fi
   if [ "${MENU_CURSOR_HIDDEN:-0}" -eq 1 ]; then
     printf '\033[?25h'
