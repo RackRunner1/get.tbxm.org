@@ -1,0 +1,213 @@
+name: Create Release
+
+# Manual release only. When you click "Run workflow", GitHub asks for the
+# release name, the tag and whether it is a pre-release, and lets you pick the
+# branch to release from.
+on:
+  workflow_dispatch:
+    inputs:
+      name:
+        description: "Release name (the title shown on GitHub)"
+        required: true
+        type: string
+      tag:
+        description: "Release tag (for example 2026.12.11 or v1.0.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark this release as a pre-release"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate the inputs
+        id: inputs
+        env:
+          RELEASE_NAME_RAW: ${{ inputs.name }}
+          RELEASE_TAG_RAW: ${{ inputs.tag }}
+        run: |
+          trim() {
+            local value="$1"
+            value="${value#"${value%%[![:space:]]*}"}"
+            value="${value%"${value##*[![:space:]]}"}"
+            printf '%s' "$value"
+          }
+
+          NAME="$(trim "$RELEASE_NAME_RAW")"
+          TAG="$(trim "$RELEASE_TAG_RAW")"
+
+          if [ -z "$NAME" ]; then
+            echo "::error::The release name is required."
+            exit 1
+          fi
+          if [ -z "$TAG" ]; then
+            echo "::error::The release tag is required."
+            exit 1
+          fi
+          if [[ ! "$TAG" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+            echo "::error::Invalid tag '$TAG': use only letters, digits, '.', '_' and '-', and do not start with a punctuation character."
+            exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            echo "::error::Tag '$TAG' already exists in the repository."
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+            echo "::error::Tag '$TAG' already exists on origin."
+            exit 1
+          fi
+
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Release name: $NAME"
+          echo "Release tag: $TAG"
+          echo "Pre-release: ${{ inputs.prerelease }}"
+
+      - name: Sanity check install.sh
+        run: bash -n install.sh
+
+      - name: Generate the release notes
+        id: notes
+        env:
+          RELEASE_NAME: ${{ steps.inputs.outputs.name }}
+          RELEASE_TAG: ${{ steps.inputs.outputs.tag }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          LAST_TAG="$(git for-each-ref refs/tags --sort=-creatordate --format='%(refname:short)' | head -n 1 || true)"
+          if [ "$LAST_TAG" = "$RELEASE_TAG" ]; then
+            LAST_TAG=""
+          fi
+          echo "Previous tag: ${LAST_TAG:-none}"
+
+          OUTPUT_FILE="$(mktemp)"
+          FIX_FILE="$(mktemp)"
+          FEAT_FILE="$(mktemp)"
+          REFACTOR_FILE="$(mktemp)"
+          PERF_FILE="$(mktemp)"
+          STYLE_FILE="$(mktemp)"
+          CHORE_FILE="$(mktemp)"
+          DOCS_FILE="$(mktemp)"
+          CI_FILE="$(mktemp)"
+          TEST_FILE="$(mktemp)"
+          OTHER_FILE="$(mktemp)"
+          trap 'rm -f "$OUTPUT_FILE" "$FIX_FILE" "$FEAT_FILE" "$REFACTOR_FILE" "$PERF_FILE" "$STYLE_FILE" "$CHORE_FILE" "$DOCS_FILE" "$CI_FILE" "$TEST_FILE" "$OTHER_FILE"' EXIT
+
+          DOWNLOAD_BASE="https://github.com/${REPOSITORY}/releases/download/${RELEASE_TAG}"
+
+          {
+            echo "# 🪟 Build Name: ${RELEASE_NAME}"
+            echo
+            echo "## ⏬ Download"
+            echo
+            echo "| File | Description |"
+            echo "| --- | --- |"
+            echo "| [install.sh](${DOWNLOAD_BASE}/install.sh) | Linux installer script |"
+            echo "| [checksums.txt](${DOWNLOAD_BASE}/checksums.txt) | SHA-256 checksum of install.sh |"
+            echo
+            echo "## 🌟 What's Changed"
+            echo
+          } > "$OUTPUT_FILE"
+
+          COMMIT_REGEX='^([a-zA-Z]+)(\(([^)]+)\))?!?: (.+)$'
+
+          if [ -n "$LAST_TAG" ] && git rev-parse -q --verify "${LAST_TAG}^{commit}" >/dev/null; then
+            COMMITS="$(git log "${LAST_TAG}..HEAD" --pretty=tformat:'%H|%s' --no-merges)"
+          else
+            COMMITS="$(git log HEAD --pretty=tformat:'%H|%s' --no-merges)"
+          fi
+
+          while IFS='|' read -r hash message; do
+            [ -n "$hash" ] || continue
+            short_hash="${hash:0:7}"
+
+            if [[ "$message" =~ $COMMIT_REGEX ]]; then
+              type="${BASH_REMATCH[1]}"
+              scope="${BASH_REMATCH[3]}"
+              subject="${BASH_REMATCH[4]}"
+
+              if [ -n "$scope" ]; then
+                line="- ${type}(${scope}): ${subject} (\`${short_hash}\`)"
+              else
+                line="- ${type}: ${subject} (\`${short_hash}\`)"
+              fi
+
+              case "${type,,}" in
+                feat|remove) printf '%s\n' "$line" >> "$FEAT_FILE" ;;
+                fix)         printf '%s\n' "$line" >> "$FIX_FILE" ;;
+                chore)       printf '%s\n' "$line" >> "$CHORE_FILE" ;;
+                docs)        printf '%s\n' "$line" >> "$DOCS_FILE" ;;
+                style)       printf '%s\n' "$line" >> "$STYLE_FILE" ;;
+                refactor)    printf '%s\n' "$line" >> "$REFACTOR_FILE" ;;
+                perf)        printf '%s\n' "$line" >> "$PERF_FILE" ;;
+                ci)          printf '%s\n' "$line" >> "$CI_FILE" ;;
+                test)        printf '%s\n' "$line" >> "$TEST_FILE" ;;
+                *)           printf '%s\n' "$line" >> "$OTHER_FILE" ;;
+              esac
+            else
+              printf '%s\n' "- ${message} (\`${short_hash}\`)" >> "$OTHER_FILE"
+            fi
+          done <<< "$COMMITS"
+
+          append_section() {
+            local file="$1"
+            local title="$2"
+            if [ -s "$file" ]; then
+              printf '### %s\n\n' "$title" >> "$OUTPUT_FILE"
+              cat "$file" >> "$OUTPUT_FILE"
+              printf '\n' >> "$OUTPUT_FILE"
+            fi
+          }
+
+          append_section "$FIX_FILE" "🐛 Fixed"
+          append_section "$FEAT_FILE" "➕ Added or Removed"
+          append_section "$REFACTOR_FILE" "♻️ Refactored"
+          append_section "$PERF_FILE" "⚡ Performance"
+          append_section "$STYLE_FILE" "💄 Style"
+          append_section "$CHORE_FILE" "🔧 Chores"
+          append_section "$DOCS_FILE" "📚 Documentation"
+          append_section "$CI_FILE" "🔄 CI"
+          append_section "$TEST_FILE" "✅ Tests"
+          append_section "$OTHER_FILE" "📦 Other"
+
+          DELIMITER="RELEASE_NOTES_$(date +%s)_$$"
+          {
+            echo "body<<${DELIMITER}"
+            cat "$OUTPUT_FILE"
+            echo "$DELIMITER"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Generate checksums.txt
+        run: |
+          sha256sum install.sh > checksums.txt
+          cat checksums.txt
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.inputs.outputs.tag }}
+          name: ${{ steps.inputs.outputs.name }}
+          body: ${{ steps.notes.outputs.body }}
+          prerelease: ${{ inputs.prerelease }}
+          make_latest: ${{ inputs.prerelease && 'false' || 'true' }}
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: |
+            install.sh
+            checksums.txt
