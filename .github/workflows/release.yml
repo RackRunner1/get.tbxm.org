@@ -33,7 +33,9 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        # v6.0.3+ detects the repository object format (this repository uses
+        # SHA-256), which older versions cannot check out at all.
+        uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
