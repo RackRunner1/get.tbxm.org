@@ -233,3 +233,81 @@ jobs:
           files: |
             install.sh
             checksums.txt
+
+      - name: Mirror the repository to GitLab
+        env:
+          GITLAB_TOKEN: ${{ secrets.TOKEN_GITLAB }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITLAB_TOKEN:-}" ]; then
+            echo "TOKEN_GITLAB is not configured, skipping the GitLab mirror."
+            exit 0
+          fi
+
+          git fetch --force --tags origin
+
+          # This GitHub repository uses SHA-256 object IDs while the GitLab
+          # project is a regular SHA-1 repository, and Git cannot push between
+          # the two formats. Rebuild the whole history in a temporary SHA-1
+          # repository, then rewrite the commit identities there.
+          WORK="$(mktemp -d)"
+          trap 'rm -rf "$WORK"' EXIT
+          git init -q --object-format=sha1 "$WORK/repo"
+          git fast-export --all --signed-tags=strip --tag-of-filtered-object=rewrite \
+            | git -C "$WORK/repo" fast-import --quiet
+
+          cd "$WORK/repo"
+          git symbolic-ref HEAD refs/heads/main
+          git reset -q --hard HEAD
+
+          FILTER_BRANCH_SQUELCH_WARNING=1 git filter-branch -f --env-filter '
+          if [ "$GIT_AUTHOR_EMAIL" = "325587735+RackRunner1@users.noreply.github.com" ]; then
+            export GIT_AUTHOR_NAME="RackRunner"
+            export GIT_AUTHOR_EMAIL="44419098-RackRunner@users.noreply.gitlab.com"
+          fi
+          if [ "$GIT_COMMITTER_EMAIL" = "325587735+RackRunner1@users.noreply.github.com" ]; then
+            export GIT_COMMITTER_NAME="RackRunner"
+            export GIT_COMMITTER_EMAIL="44419098-RackRunner@users.noreply.gitlab.com"
+          fi
+          ' --tag-name-filter cat -- --branches --tags
+
+          git push --force "https://oauth2:${GITLAB_TOKEN}@gitlab.com/ToolsBoXCompany/get.tbxm.org.git" \
+            'refs/heads/*:refs/heads/*' \
+            'refs/tags/*:refs/tags/*'
+
+      - name: Create the GitLab release
+        env:
+          GITLAB_TOKEN: ${{ secrets.TOKEN_GITLAB }}
+          TAG: ${{ steps.inputs.outputs.tag }}
+          RELEASE_NAME: ${{ steps.inputs.outputs.name }}
+          BODY: ${{ steps.notes.outputs.body }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${GITLAB_TOKEN:-}" ]; then
+            echo "TOKEN_GITLAB is not configured, skipping the GitLab release."
+            exit 0
+          fi
+
+          API="https://gitlab.com/api/v4/projects/ToolsBoXCompany%2Fget.tbxm.org/releases"
+          DOWNLOAD_BASE="https://github.com/${REPOSITORY}/releases/download/${TAG}"
+
+          PAYLOAD=$(jq -n --arg tag "$TAG" --arg name "$RELEASE_NAME" --arg desc "$BODY" \
+            --arg install "${DOWNLOAD_BASE}/install.sh" --arg checksums "${DOWNLOAD_BASE}/checksums.txt" \
+            '{tag_name: $tag, name: $name, description: $desc,
+              assets: {links: [
+                {name: "install.sh", url: $install},
+                {name: "checksums.txt", url: $checksums}
+              ]}}')
+
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" "$API/$TAG")
+          if [ "$STATUS" = "200" ]; then
+            METHOD=PUT
+            URL="$API/$TAG"
+          else
+            METHOD=POST
+            URL="$API"
+          fi
+
+          curl -sSf -X "$METHOD" -H "PRIVATE-TOKEN: ${GITLAB_TOKEN}" -H "Content-Type: application/json" \
+            -d "$PAYLOAD" "$URL" > /dev/null
