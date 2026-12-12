@@ -618,7 +618,7 @@ fi
 
 if [ "$HAS_TBXA" -eq 1 ]; then
   # Neutral title: the menu below can update, reinstall or uninstall.
-  ui_intro "ToolsBoxApp"
+  ui_intro "ToolsBoxApp Option"
   manage_existing
 else
   ui_intro "Install"
