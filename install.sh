@@ -54,7 +54,7 @@ die() {
   spinner_abort
   menu_restore
   if [ "${UI_OPEN:-0}" -eq 1 ]; then
-    ui_failure "$*" "Installation failed"
+    ui_failure "$*" "${FAIL_CONTEXT:-Installation failed}"
   else
     printf 'install.sh: %s\n' "$*" >&2
   fi
@@ -385,8 +385,9 @@ manage_existing() {
       REINSTALL=1
       ;;
     2)
+      uninstall_app
       ui_outro "Done"
-      exec tbxa uninstall
+      exit 0
       ;;
   esac
 }
@@ -505,6 +506,101 @@ method_label() {
       printf '%s' "$EXT"
       ;;
   esac
+}
+
+uninstall_pkg() {
+  local label="$1"
+  shift
+  local log
+  log="$(mktemp "${TMPDIR:-/tmp}/toolsboxapp-uninstall-XXXXXX")"
+  spinner_start "$label"
+  if ! "$@" >"$log" 2>&1; then
+    spinner_abort
+    tail -n 20 "$log" >&2
+    rm -f "$log"
+    die "$label failed (see above)."
+  fi
+  rm -f "$log"
+  spinner_stop
+}
+
+# Remove ToolsBoxApp through the package manager that owns it, or delete the
+# files installed by this script when it was installed as an AppImage.
+uninstall_app() {
+  FAIL_CONTEXT="Uninstall failed"
+
+  local tbxa_path="" pkg="" manager=""
+  if command -v tbxa >/dev/null 2>&1; then
+    tbxa_path="$(readlink -f "$(command -v tbxa)" 2>/dev/null || true)"
+    [ -n "$tbxa_path" ] || tbxa_path="$(command -v tbxa)"
+  fi
+
+  # Debian/Ubuntu and derivatives
+  if [ -n "$tbxa_path" ] && command -v dpkg-query >/dev/null 2>&1; then
+    pkg="$(dpkg-query -S "$tbxa_path" 2>/dev/null | sed -n '1s/: \/.*$//p' || true)"
+    pkg="${pkg%%,*}"
+    if [ -n "$pkg" ]; then
+      EXT=".deb"
+      require_sudo
+      uninstall_pkg "Uninstalling $pkg with apt-get" $SUDO apt-get remove -y "$pkg"
+      ui_success "ToolsBoxApp removed"
+      return 0
+    fi
+  fi
+
+  # Fedora/RHEL and derivatives
+  if [ -n "$tbxa_path" ] && command -v rpm >/dev/null 2>&1; then
+    pkg="$(rpm -qf --qf '%{NAME}\n' "$tbxa_path" 2>/dev/null | head -n 1 || true)"
+    if [ -n "$pkg" ]; then
+      if command -v dnf >/dev/null 2>&1; then
+        manager="dnf"
+      elif command -v yum >/dev/null 2>&1; then
+        manager="yum"
+      elif command -v zypper >/dev/null 2>&1; then
+        manager="zypper"
+      else
+        die "No RPM package manager found to uninstall $pkg."
+      fi
+      EXT=".rpm"
+      require_sudo
+      if [ "$manager" = "zypper" ]; then
+        uninstall_pkg "Uninstalling $pkg with zypper" $SUDO zypper --non-interactive remove "$pkg"
+      else
+        uninstall_pkg "Uninstalling $pkg with $manager" $SUDO "$manager" remove -y "$pkg"
+      fi
+      ui_success "ToolsBoxApp removed"
+      return 0
+    fi
+  fi
+
+  # Arch Linux and derivatives
+  if [ -n "$tbxa_path" ] && command -v pacman >/dev/null 2>&1; then
+    pkg="$(pacman -Qqo "$tbxa_path" 2>/dev/null | head -n 1 || true)"
+    if [ -n "$pkg" ]; then
+      EXT=".pkg.tar.zst"
+      require_sudo
+      uninstall_pkg "Uninstalling $pkg with pacman" $SUDO pacman -Rns --noconfirm "$pkg"
+      ui_success "ToolsBoxApp removed"
+      return 0
+    fi
+  fi
+
+  # AppImage installed in ~/Applications by this script
+  local data_home="${XDG_DATA_HOME:-$HOME/.local/share}"
+  local target="$HOME/Applications/ToolsBoXApp.AppImage"
+  local icon="$data_home/icons/toolsboxapp.png"
+  local desktop="$data_home/applications/toolsboxapp.desktop"
+  if [ -e "$target" ] || [ -e "$desktop" ]; then
+    ui_step "Removing the AppImage"
+    rm -f "$target" "$icon" "$desktop"
+    if command -v update-desktop-database >/dev/null 2>&1; then
+      update-desktop-database "$data_home/applications" >/dev/null 2>&1 || true
+    fi
+    ui_success "ToolsBoxApp removed"
+    return 0
+  fi
+
+  die "Could not determine how ToolsBoxApp was installed; no owning package or AppImage found."
 }
 
 # --- main ---
