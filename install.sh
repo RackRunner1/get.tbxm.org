@@ -372,12 +372,10 @@ manage_existing() {
   select_option "What do you want to do?" \
     "Update to the latest version" \
     "$current_label" \
-    "Reinstall the latest version" \
     "Uninstall"
   case "$SELECTED_INDEX" in
     0)
-      ui_outro "Done"
-      exec tbxa update
+      REINSTALL=1
       ;;
     1)
       [ -n "$INSTALLED_VERSION" ] || die "Cannot read the installed version (tbxa -v failed)."
@@ -387,9 +385,6 @@ manage_existing() {
       REINSTALL=1
       ;;
     2)
-      REINSTALL=1
-      ;;
-    3)
       ui_outro "Done"
       exec tbxa uninstall
       ;;
