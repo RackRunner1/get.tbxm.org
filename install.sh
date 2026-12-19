@@ -609,7 +609,7 @@ INSTALLED_VERSION=""
 HAS_TBXA=0
 if command -v tbxa >/dev/null 2>&1; then
   HAS_TBXA=1
-  INSTALLED_VERSION="$(tbxa -v 2>/dev/null | sed -n 's/.*ToolsBo[Xx]App \([^)]*\))$/\1/p' || true)"
+  INSTALLED_VERSION="$(tbxa -v 2>/dev/null | sed -n 's/.*ToolsBoXApp[[:space:]]*\([^[:space:])]*\).*/\1/p' || true)"
 fi
 
 if [ "$HAS_TBXA" -eq 1 ] && ! { : </dev/tty; } 2>/dev/null; then
