@@ -711,10 +711,11 @@ else:
 '
   elif command -v jq >/dev/null 2>&1; then
     jq -r '[.assets[] | select(.browser_download_url != null)
-            | "\(.browser_download_url) \(.name)"]
-           | (map(select(endswith(" checksums.txt"))) | .[0])
-             // (map(select(test("(sha256|checksum)"; "i"))) | .[0])
-             // empty'
+            | {url: .browser_download_url, name: .name}]
+           | (map(select(.name == "checksums.txt")) | .[0])
+             // (map(select(.name | test("(sha256|checksum)"; "i"))) | .[0])
+             // empty
+           | "\(.url) \(.name)"'
   else
     die "python3 or jq is required to read the release metadata."
   fi
