@@ -664,27 +664,28 @@ ext = os.environ["EXT"]
 pat = re.compile(os.environ["ARCH_PAT"], re.IGNORECASE)
 doc = json.load(sys.stdin)
 tag = doc.get("tag_name", "")
-cands = [(a.get("name", ""), a.get("browser_download_url", ""))
+cands = [(a.get("name", ""), a.get("browser_download_url", ""), a.get("digest") or "")
          for a in doc.get("assets", [])
          if a.get("name", "").endswith(ext) and a.get("browser_download_url")]
 if not cands:
     print(f"{tag}".strip())
     sys.exit(0)
-arch = [(n, u) for n, u in cands if pat.search(n)]
+arch = [(n, u, d) for n, u, d in cands if pat.search(n)]
 if not arch:
-    names = " ".join(n for n, _ in cands)
+    names = " ".join(n for n, _, _ in cands)
     print(f"NO_ARCH_MATCH {tag} {names}", file=sys.stderr)
     print(f"{tag}".strip())
     sys.exit(2)
-name, url = arch[0]
-print(f"{tag} {url} {name}".strip())
+name, url, digest = arch[0]
+print(f"{tag} {url} {name} {digest}".strip())
 '
   elif command -v jq >/dev/null 2>&1; then
     jq -r --arg ext "$EXT" --arg pat "$ARCH_PAT" \
       '.tag_name as $tag
-       | [.assets[] | select(.name | endswith($ext)) | {name, url: .browser_download_url}]
+       | [.assets[] | select(.name | endswith($ext)) | {name, url: .browser_download_url, digest: (.digest // "")}]
        | if length == 0 then "\($tag)"
-         else ((map(select(.name | test($pat; "i"))) | .[0] | select(.) | "\($tag) \(.url) \(.name)")
+         else ((map(select(.name | test($pat; "i"))) | .[0] | select(.)
+                | ([$tag, .url, .name, .digest] | map(select(. != "")) | join(" ")))
                // "NO_ARCH_MATCH") end'
   else
     die "python3 or jq is required to read the release metadata."
@@ -721,23 +722,33 @@ else:
   fi
 }
 
-verify_sha256() {
-  local file="$1" asset_name="$2" sums="$3" expected="" actual=""
+sha256_actual() {
+  local file="$1"
   if command -v sha256sum >/dev/null 2>&1; then
-    actual="$(sha256sum "$file" | awk '{print $1}')"
+    sha256sum "$file" | awk '{print $1}'
   elif command -v shasum >/dev/null 2>&1; then
-    actual="$(shasum -a 256 "$file" | awk '{print $1}')"
+    shasum -a 256 "$file" | awk '{print $1}'
   else
-    die "Checksum found but no sha256sum/shasum tool to verify it."
+    return 1
   fi
-  expected="$(awk -v name="$asset_name" \
-    '$1 ~ /^[0-9a-fA-F]{64}$/ { f=$NF; sub(/^\*/, "", f); if (f == name) { print $1; exit } }' \
-    "$sums")"
-  [ -n "$expected" ] || die "No SHA-256 entry for $asset_name in the checksum asset."
+}
+
+verify_sha256_hash() {
+  local file="$1" asset_name="$2" expected="$3" actual=""
+  actual="$(sha256_actual "$file")" || die "Checksum found but no sha256sum/shasum tool to verify it."
   if [ "$(printf '%s' "$expected" | tr '[:upper:]' '[:lower:]')" != \
        "$(printf '%s' "$actual" | tr '[:upper:]' '[:lower:]')" ]; then
     die "SHA-256 mismatch for $asset_name (expected $expected, got $actual). Aborting."
   fi
+}
+
+verify_sha256() {
+  local file="$1" asset_name="$2" sums="$3" expected=""
+  expected="$(awk -v name="$asset_name" \
+    '$1 ~ /^[0-9a-fA-F]{64}$/ { f=$NF; sub(/^\*/, "", f); if (f == name) { print $1; exit } }' \
+    "$sums")"
+  [ -n "$expected" ] || die "No SHA-256 entry for $asset_name in the checksum asset."
+  verify_sha256_hash "$file" "$asset_name" "$expected"
 }
 
 spinner_start "Fetching the latest release"
@@ -759,7 +770,7 @@ print(" ".join(a.get("name", "") for a in doc.get("assets", []) if a.get("name",
 ' 2>/dev/null || printf '%s' "$DOC" | jq -r --arg ext "$EXT" '[.assets[] | select(.name | endswith($ext)) | .name] | join(" ")')"
   die "No $EXT asset matches architecture '$ARCH' (pattern: $ARCH_PAT). Available $EXT assets: ${AVAIL:-<none>}. Refusing to install a foreign-arch package."
 fi
-read -r TAG URL ASSET_NAME <<<"$PICK_OUT"
+read -r TAG URL ASSET_NAME EXPECTED_DIGEST <<<"$PICK_OUT"
 [ -n "${URL:-}" ] || die "No $EXT asset found in this release."
 [ -n "${ASSET_NAME:-}" ] || ASSET_NAME="$(basename "$URL")"
 
@@ -778,18 +789,26 @@ if ! download "$URL" "$FILE"; then
 fi
 spinner_stop
 
-CHECKSUM_INFO="$(printf '%s' "$DOC" | pick_checksum_asset || true)"
-if [ -z "$CHECKSUM_INFO" ]; then
-  die "No checksums.txt asset in this release; refusing to install an unverifiable package."
-fi
-read -r CHECKSUM_URL CHECKSUM_NAME <<<"$CHECKSUM_INFO"
-SUMS="$TMP/$CHECKSUM_NAME"
+EXPECTED_SHA256=""
+case "${EXPECTED_DIGEST:-}" in
+  sha256:*) EXPECTED_SHA256="${EXPECTED_DIGEST#sha256:}" ;;
+esac
 
 spinner_start "Verifying SHA-256 checksum"
-if ! download "$CHECKSUM_URL" "$SUMS"; then
-  die "Checksum download failed."
+if [ -n "$EXPECTED_SHA256" ]; then
+  verify_sha256_hash "$FILE" "$ASSET_NAME" "$EXPECTED_SHA256"
+else
+  CHECKSUM_INFO="$(printf '%s' "$DOC" | pick_checksum_asset || true)"
+  if [ -z "$CHECKSUM_INFO" ]; then
+    die "No checksums.txt asset in this release; refusing to install an unverifiable package."
+  fi
+  read -r CHECKSUM_URL CHECKSUM_NAME <<<"$CHECKSUM_INFO"
+  SUMS="$TMP/$CHECKSUM_NAME"
+  if ! download "$CHECKSUM_URL" "$SUMS"; then
+    die "Checksum download failed."
+  fi
+  verify_sha256 "$FILE" "$ASSET_NAME" "$SUMS"
 fi
-verify_sha256 "$FILE" "$ASSET_NAME" "$SUMS"
 spinner_stop
 
 install_appimage() {
