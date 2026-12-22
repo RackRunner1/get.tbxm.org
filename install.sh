@@ -375,6 +375,7 @@ manage_existing() {
     "Uninstall"
   case "$SELECTED_INDEX" in
     0)
+      UPDATE=1
       REINSTALL=1
       ;;
     1)
@@ -777,7 +778,11 @@ read -r TAG URL ASSET_NAME EXPECTED_DIGEST <<<"$PICK_OUT"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/toolsboxapp-install-XXXXXX")"
 FILE="$TMP/$ASSET_NAME"
 
-if [ -n "${REINSTALL:-}" ]; then
+if [ -n "${UPDATE:-}" ] && [ -n "$INSTALLED_VERSION" ]; then
+  ui_step "From ${INSTALLED_VERSION} → $(pretty_version "$TAG")"
+elif [ -n "${UPDATE:-}" ]; then
+  ui_step "Updating to version $(pretty_version "$TAG")"
+elif [ -n "${REINSTALL:-}" ]; then
   ui_step "Reinstalling version $(pretty_version "$TAG")"
 else
   ui_step "Installing version $(pretty_version "$TAG")"
@@ -889,7 +894,9 @@ else
   spinner_stop
 fi
 
-if [ -n "${REINSTALL:-}" ]; then
+if [ -n "${UPDATE:-}" ]; then
+  ui_success "Upgrade complete"
+elif [ -n "${REINSTALL:-}" ]; then
   ui_success "Reinstall complete"
 else
   ui_success "ToolsBoxApp installed"
