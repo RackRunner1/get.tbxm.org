@@ -331,6 +331,13 @@ pretty_version() {
   fi
 }
 
+validate_version_tag() {
+  local tag="$1"
+  if [[ ! "$tag" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    die "Invalid version tag: use only letters, digits, '.', '_' and '-', and do not start with a punctuation character."
+  fi
+}
+
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'EOF'
 install.sh - one-step installer for ToolsBoXApp (Linux).
@@ -356,6 +363,7 @@ EOF
 fi
 PINNED_VERSION="${TOOLBOXAPP_VERSION:-${1:-}}"
 if [ -n "$PINNED_VERSION" ]; then
+  validate_version_tag "$PINNED_VERSION"
   API_URL="https://api.github.com/repos/$REPO/releases/tags/$PINNED_VERSION"
 else
   API_URL="https://api.github.com/repos/$REPO/releases/latest"
@@ -380,9 +388,14 @@ manage_existing() {
       ;;
     1)
       [ -n "$INSTALLED_VERSION" ] || die "Cannot read the installed version (tbxa -v failed)."
-      local y m d
+      local y m d tag
       IFS=. read -r y m d <<<"$INSTALLED_VERSION"
-      API_URL="https://api.github.com/repos/$REPO/releases/tags/$(printf '%s%02d%02d' "$y" "${m:-0}" "${d:-0}")"
+      if [[ ! "$y" =~ ^[0-9]{1,8}$ ]] || [[ ! "${m:-0}" =~ ^[0-9]{1,2}$ ]] || [[ ! "${d:-0}" =~ ^[0-9]{1,2}$ ]]; then
+        die "Cannot build a valid release tag from the installed version."
+      fi
+      tag="$(printf '%s%02d%02d' "$y" "${m:-0}" "${d:-0}")"
+      validate_version_tag "$tag"
+      API_URL="https://api.github.com/repos/$REPO/releases/tags/$tag"
       REINSTALL=1
       ;;
     2)
