@@ -338,6 +338,20 @@ validate_version_tag() {
   fi
 }
 
+validate_asset_name() {
+  local name="$1"
+  if [[ ! "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]]; then
+    die "Invalid release asset name in metadata; refusing to continue."
+  fi
+}
+
+validate_download_url() {
+  local url="$1"
+  if [[ ! "$url" =~ ^https://[[:graph:]]+$ ]]; then
+    die "Invalid download URL in release metadata; refusing to continue."
+  fi
+}
+
 if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
   cat <<'EOF'
 install.sh - one-step installer for ToolsBoXApp (Linux).
@@ -676,31 +690,55 @@ pick_asset() {
 import json, os, re, sys
 ext = os.environ["EXT"]
 pat = re.compile(os.environ["ARCH_PAT"], re.IGNORECASE)
+tag_re = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+name_re = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+url_re = re.compile(r"https://[!-~]+")
 doc = json.load(sys.stdin)
 tag = doc.get("tag_name", "")
+if not isinstance(tag, str):
+    tag = ""
 cands = [(a.get("name", ""), a.get("browser_download_url", ""), a.get("digest") or "")
          for a in doc.get("assets", [])
-         if a.get("name", "").endswith(ext) and a.get("browser_download_url")]
+         if isinstance(a.get("name", ""), str) and a.get("name", "").endswith(ext)
+         and isinstance(a.get("browser_download_url", ""), str) and a.get("browser_download_url")]
 if not cands:
-    print(f"{tag}".strip())
+    print(tag)
     sys.exit(0)
 arch = [(n, u, d) for n, u, d in cands if pat.search(n)]
 if not arch:
     names = " ".join(n for n, _, _ in cands)
     print(f"NO_ARCH_MATCH {tag} {names}", file=sys.stderr)
-    print(f"{tag}".strip())
+    print(tag)
     sys.exit(2)
 name, url, digest = arch[0]
-print(f"{tag} {url} {name} {digest}".strip())
+if not tag_re.fullmatch(tag) or not name_re.fullmatch(name) or not url_re.fullmatch(url) or not isinstance(digest, str):
+    print("INVALID_METADATA")
+    sys.exit(0)
+print(tag)
+print(url)
+print(name)
+print(digest)
 '
   elif command -v jq >/dev/null 2>&1; then
     jq -r --arg ext "$EXT" --arg pat "$ARCH_PAT" \
-      '.tag_name as $tag
-       | [.assets[] | select(.name | endswith($ext)) | {name, url: .browser_download_url, digest: (.digest // "")}]
+      '.tag_name as $tag_raw
+       | ($tag_raw | if type == "string" then . else "" end) as $tag
+       | [.assets[]
+          | select((.name | type) == "string"
+                   and (.name | endswith($ext))
+                   and ((.browser_download_url | type) == "string"))
+          | {name, url: .browser_download_url,
+             digest: ((.digest // "") | if type == "string" then . else "" end)}]
        | if length == 0 then "\($tag)"
-         else ((map(select(.name | test($pat; "i"))) | .[0] | select(.)
-                | ([$tag, .url, .name, .digest] | map(select(. != "")) | join(" ")))
-               // "NO_ARCH_MATCH") end'
+         else
+           (map(select(.name | test($pat; "i"))) | .[0]) as $a
+           | if $a == null then "NO_ARCH_MATCH"
+             elif (($tag | test("\\A[A-Za-z0-9][A-Za-z0-9._-]*\\z"))
+                   and ($a.name | test("\\A[A-Za-z0-9][A-Za-z0-9._+-]*\\z"))
+                   and ($a.url | test("\\Ahttps://[!-~]+\\z")))
+             then ($tag, $a.url, $a.name, $a.digest)
+             else "INVALID_METADATA" end
+         end'
   else
     die "python3 or jq is required to read the release metadata."
   fi
@@ -711,26 +749,45 @@ pick_checksum_asset() {
     python3 -c '
 import json, re, sys
 pat = re.compile(r"(sha256|checksum)", re.IGNORECASE)
+name_re = re.compile(r"[A-Za-z0-9][A-Za-z0-9._+-]*")
+url_re = re.compile(r"https://[!-~]+")
 doc = json.load(sys.stdin)
 assets = [(a.get("name", ""), a.get("browser_download_url", ""))
-          for a in doc.get("assets", []) if a.get("browser_download_url")]
+          for a in doc.get("assets", [])
+          if isinstance(a.get("name", ""), str)
+          and isinstance(a.get("browser_download_url", ""), str)
+          and a.get("browser_download_url")]
+chosen = None
 for n, u in assets:
     if n == "checksums.txt":
-        print(f"{u} {n}".strip())
+        chosen = (n, u)
         break
-else:
+if chosen is None:
     for n, u in assets:
         if pat.search(n):
-            print(f"{u} {n}".strip())
+            chosen = (n, u)
             break
+if chosen is None:
+    sys.exit(0)
+n, u = chosen
+if not name_re.fullmatch(n) or not url_re.fullmatch(u):
+    print("INVALID_METADATA")
+else:
+    print(u)
+    print(n)
 '
   elif command -v jq >/dev/null 2>&1; then
-    jq -r '[.assets[] | select(.browser_download_url != null)
+    jq -r '[.assets[]
+            | select((.browser_download_url | type) == "string"
+                     and (.name | type) == "string")
             | {url: .browser_download_url, name: .name}]
            | (map(select(.name == "checksums.txt")) | .[0])
              // (map(select(.name | test("(sha256|checksum)"; "i"))) | .[0])
              // empty
-           | "\(.url) \(.name)"'
+           | if ((.url | test("\\Ahttps://[!-~]+\\z"))
+                 and (.name | test("\\A[A-Za-z0-9][A-Za-z0-9._+-]*\\z")))
+             then .url, .name
+             else "INVALID_METADATA" end'
   else
     die "python3 or jq is required to read the release metadata."
   fi
@@ -775,7 +832,14 @@ set +e
 PICK_OUT="$(printf '%s' "$DOC" | pick_asset)"
 PICK_RC="$?"
 set -e
-if [ "$PICK_RC" -eq 2 ] || [ "$PICK_OUT" = "NO_ARCH_MATCH" ]; then
+PICK_FIELDS=()
+if [ -n "${PICK_OUT:-}" ]; then
+  mapfile -t PICK_FIELDS <<<"$PICK_OUT"
+fi
+if [ "${PICK_FIELDS[0]:-}" = "INVALID_METADATA" ]; then
+  die "Release metadata contains an invalid tag, URL, or asset name."
+fi
+if [ "$PICK_RC" -eq 2 ] || [ "${PICK_FIELDS[0]:-}" = "NO_ARCH_MATCH" ]; then
   AVAIL="$(printf '%s' "$DOC" | EXT="$EXT" python3 -c '
 import json, os, sys
 ext = os.environ["EXT"]
@@ -784,12 +848,17 @@ print(" ".join(a.get("name", "") for a in doc.get("assets", []) if a.get("name",
 ' 2>/dev/null || printf '%s' "$DOC" | jq -r --arg ext "$EXT" '[.assets[] | select(.name | endswith($ext)) | .name] | join(" ")')"
   die "No $EXT asset matches architecture '$ARCH' (pattern: $ARCH_PAT). Available $EXT assets: ${AVAIL:-<none>}. Refusing to install a foreign-arch package."
 fi
-read -r TAG URL ASSET_NAME EXPECTED_DIGEST <<<"$PICK_OUT"
-[ -n "${URL:-}" ] || die "No $EXT asset found in this release."
-[ -n "${ASSET_NAME:-}" ] || ASSET_NAME="$(basename "$URL")"
+TAG="${PICK_FIELDS[0]:-}"
+URL="${PICK_FIELDS[1]:-}"
+ASSET_NAME="${PICK_FIELDS[2]:-}"
+EXPECTED_DIGEST="${PICK_FIELDS[3]:-}"
+[ -n "$URL" ] || die "No $EXT asset found in this release."
+[ -n "$ASSET_NAME" ] || die "Release asset name is missing; refusing to continue."
+validate_download_url "$URL"
+validate_asset_name "$ASSET_NAME"
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/toolsboxapp-install-XXXXXX")"
-FILE="$TMP/$ASSET_NAME"
+FILE="$TMP/package$EXT"
 
 if [ -n "${UPDATE:-}" ] && [ -n "$INSTALLED_VERSION" ]; then
   ui_step "From ${INSTALLED_VERSION} → $(pretty_version "$TAG")"
@@ -820,8 +889,18 @@ else
   if [ -z "$CHECKSUM_INFO" ]; then
     die "No checksums.txt asset in this release; refusing to install an unverifiable package."
   fi
-  read -r CHECKSUM_URL CHECKSUM_NAME <<<"$CHECKSUM_INFO"
-  SUMS="$TMP/$CHECKSUM_NAME"
+  CHECKSUM_FIELDS=()
+  mapfile -t CHECKSUM_FIELDS <<<"$CHECKSUM_INFO"
+  if [ "${CHECKSUM_FIELDS[0]:-}" = "INVALID_METADATA" ]; then
+    die "Checksum metadata contains an invalid URL or asset name."
+  fi
+  CHECKSUM_URL="${CHECKSUM_FIELDS[0]:-}"
+  CHECKSUM_NAME="${CHECKSUM_FIELDS[1]:-}"
+  [ -n "$CHECKSUM_URL" ] && [ -n "$CHECKSUM_NAME" ] || \
+    die "Incomplete checksum asset metadata; refusing to continue."
+  validate_download_url "$CHECKSUM_URL"
+  validate_asset_name "$CHECKSUM_NAME"
+  SUMS="$TMP/checksums.txt"
   if ! download "$CHECKSUM_URL" "$SUMS"; then
     die "Checksum download failed."
   fi
