@@ -2,6 +2,7 @@
 set -euo pipefail
 
 REPO="RackRunner1/ToolsBoXApp"
+PKG_NAME="toolsboxapp"
 
 UI_OPEN=0
 UI_TTY=0
@@ -310,15 +311,23 @@ require_sudo() {
     SUDO=""
     return 0
   fi
-  if ! command -v sudo >/dev/null 2>&1; then
+  local sudo_bin=""
+  if [ -x /usr/bin/sudo ]; then
+    sudo_bin="/usr/bin/sudo"
+  elif [ -x /bin/sudo ]; then
+    sudo_bin="/bin/sudo"
+  else
+    sudo_bin="$(command -pv sudo 2>/dev/null || true)"
+  fi
+  if [ -z "$sudo_bin" ] || [ ! -x "$sudo_bin" ]; then
     die "Root privileges are required: run as root or install sudo."
   fi
-  SUDO="sudo"
-  if sudo -n true 2>/dev/null; then
+  SUDO="$sudo_bin"
+  if "$sudo_bin" -n true 2>/dev/null; then
     ui_step "Sudo Password: OK"
     return 0
   fi
-  if ui_password "Sudo Password" sudo -p '' -v; then
+  if ui_password "Sudo Password" "$sudo_bin" -p '' -v; then
     return 0
   fi
   die "Sudo Password: authentication failed"
@@ -351,6 +360,25 @@ validate_download_url() {
   local url="$1"
   if [[ ! "$url" =~ ^https://[[:graph:]]+$ ]]; then
     die "Invalid download URL in release metadata; refusing to continue."
+  fi
+}
+
+find_tbxa() {
+  local candidate
+  for candidate in /usr/bin/tbxa /bin/tbxa /usr/local/bin/tbxa; do
+    if [ -f "$candidate" ] && [ -x "$candidate" ]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done
+  return 1
+}
+
+require_expected_package() {
+  local pkg="$1" pkg_lc=""
+  pkg_lc="$(printf '%s' "$pkg" | tr '[:upper:]' '[:lower:]')"
+  if [ "$pkg_lc" != "$PKG_NAME" ]; then
+    die "Refusing to uninstall unexpected package: $pkg"
   fi
 }
 
@@ -559,10 +587,14 @@ uninstall_pkg() {
 uninstall_app() {
   FAIL_CONTEXT="Uninstall failed"
 
-  local tbxa_path="" pkg="" manager=""
-  if command -v tbxa >/dev/null 2>&1; then
-    tbxa_path="$(readlink -f "$(command -v tbxa)" 2>/dev/null || true)"
-    [ -n "$tbxa_path" ] || tbxa_path="$(command -v tbxa)"
+  local tbxa_bin="" tbxa_path="" pkg="" manager=""
+  tbxa_bin="${TBXA_BIN:-}"
+  if [ -z "$tbxa_bin" ]; then
+    tbxa_bin="$(find_tbxa 2>/dev/null || true)"
+  fi
+  if [ -n "$tbxa_bin" ]; then
+    tbxa_path="$(readlink -f "$tbxa_bin" 2>/dev/null || true)"
+    [ -n "$tbxa_path" ] || tbxa_path="$tbxa_bin"
   fi
 
   # Debian/Ubuntu and derivatives
@@ -570,6 +602,7 @@ uninstall_app() {
     pkg="$(dpkg-query -S "$tbxa_path" 2>/dev/null | sed -n '1s/: \/.*$//p' || true)"
     pkg="${pkg%%,*}"
     if [ -n "$pkg" ]; then
+      require_expected_package "$pkg"
       EXT=".deb"
       require_sudo
       uninstall_pkg "Uninstalling $pkg with apt-get" $SUDO apt-get remove -y "$pkg"
@@ -582,6 +615,7 @@ uninstall_app() {
   if [ -n "$tbxa_path" ] && command -v rpm >/dev/null 2>&1; then
     pkg="$(rpm -qf --qf '%{NAME}\n' "$tbxa_path" 2>/dev/null | head -n 1 || true)"
     if [ -n "$pkg" ]; then
+      require_expected_package "$pkg"
       if command -v dnf >/dev/null 2>&1; then
         manager="dnf"
       elif command -v yum >/dev/null 2>&1; then
@@ -607,6 +641,7 @@ uninstall_app() {
   if [ -n "$tbxa_path" ] && command -v pacman >/dev/null 2>&1; then
     pkg="$(pacman -Qqo "$tbxa_path" 2>/dev/null | head -n 1 || true)"
     if [ -n "$pkg" ]; then
+      require_expected_package "$pkg"
       EXT=".pkg.tar.zst"
       require_sudo
       uninstall_pkg "Uninstalling $pkg with pacman" $SUDO pacman -Rns --noconfirm "$pkg"
@@ -637,13 +672,14 @@ uninstall_app() {
 
 INSTALLED_VERSION=""
 HAS_TBXA=0
-if command -v tbxa >/dev/null 2>&1; then
+TBXA_BIN="$(find_tbxa 2>/dev/null || true)"
+if [ -n "$TBXA_BIN" ]; then
   HAS_TBXA=1
-  INSTALLED_VERSION="$(tbxa -v 2>/dev/null | sed -n 's/.*ToolsBoXApp[[:space:]]*\([^[:space:])]*\).*/\1/p' || true)"
+  INSTALLED_VERSION="$("$TBXA_BIN" -v 2>/dev/null | sed -n 's/.*ToolsBoXApp[[:space:]]*\([^[:space:])]*\).*/\1/p' || true)"
 fi
 
 if [ "$HAS_TBXA" -eq 1 ] && ! { : </dev/tty; } 2>/dev/null; then
-  exec tbxa update
+  exec "$TBXA_BIN" update
 fi
 
 if [ "$HAS_TBXA" -eq 1 ]; then
