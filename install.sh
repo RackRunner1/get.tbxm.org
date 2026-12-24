@@ -20,8 +20,12 @@ SELECTED_INDEX=0
 UPDATE=""
 REINSTALL=""
 
+sanitize_display() {
+  LC_ALL=C tr -d '\000-\037\177'
+}
+
 ui_intro() {
-  printf '┌  %s\n' "$1"
+  printf '┌  %s\n' "$(printf '%s' "$1" | sanitize_display)"
   UI_OPEN=1
 }
 
@@ -31,26 +35,29 @@ ui_sep() {
 
 ui_step() {
   ui_sep
-  printf '●  %s\n' "$*"
+  printf '●  %s\n' "$(printf '%s' "$*" | sanitize_display)"
 }
 
 ui_success() {
   ui_sep
-  printf '◇  %s\n' "$*"
+  printf '◇  %s\n' "$(printf '%s' "$*" | sanitize_display)"
 }
 
 ui_outro() {
   ui_sep
-  printf '└  %s\n' "$*"
+  printf '└  %s\n' "$(printf '%s' "$*" | sanitize_display)"
   UI_OPEN=0
 }
 
 ui_warn() {
-  printf '│\n▲  %s\n' "$*" >&2
+  printf '│\n▲  %s\n' "$(printf '%s' "$*" | sanitize_display)" >&2
 }
 
 ui_failure() {
-  printf '│\n■  %s\n│\n└  %s\n' "$1" "$2" >&2
+  local msg context
+  msg="$(printf '%s' "$1" | sanitize_display)"
+  context="$(printf '%s' "${2:-}" | sanitize_display)"
+  printf '│\n■  %s\n│\n└  %s\n' "$msg" "$context" >&2
 }
 
 die() {
@@ -59,7 +66,7 @@ die() {
   if [ "${UI_OPEN:-0}" -eq 1 ]; then
     ui_failure "$*" "${FAIL_CONTEXT:-Installation failed}"
   else
-    printf 'install.sh: %s\n' "$*" >&2
+    printf 'install.sh: %s\n' "$(printf '%s' "$*" | sanitize_display)" >&2
   fi
   exit 1
 }
@@ -76,7 +83,7 @@ spinner_abort() {
 }
 
 spinner_start() {
-  SPINNER_LABEL="$1"
+  SPINNER_LABEL="$(printf '%s' "$1" | sanitize_display)"
   if [ "$UI_TTY" -ne 1 ]; then
     ui_sep
     printf '●  %s\n' "$SPINNER_LABEL"
@@ -152,9 +159,14 @@ trap 'menu_interrupt 143' TERM
 # Sets SELECTED_INDEX and replaces the selector with a "Selected Option" line.
 # Arrow keys move the lit dot, Enter confirms, Esc/q cancels.
 select_option() {
-  local question="$1"
+  local question
+  question="$(printf '%s' "$1" | sanitize_display)"
   shift
   local options=("$@")
+  local i
+  for ((i = 0; i < ${#options[@]}; i++)); do
+    options[$i]="$(printf '%s' "${options[$i]}" | sanitize_display)"
+  done
   local count=${#options[@]}
   local selected=0
   local saved_stty=""
@@ -169,7 +181,6 @@ select_option() {
   if [ "$interactive" -eq 0 ]; then
     ui_sep
     printf '◆  %s\n' "$question"
-    local i
     for ((i = 0; i < count; i++)); do
       printf '│  %d) %s\n' "$((i + 1))" "${options[$i]}"
     done
@@ -284,7 +295,8 @@ select_option() {
 }
 
 ui_password() {
-  local label="$1"
+  local label
+  label="$(printf '%s' "$1" | sanitize_display)"
   shift
   if [ "$UI_TTY" -ne 1 ]; then
     ui_sep
@@ -464,8 +476,8 @@ detect_ext() {
   if [ -r /etc/os-release ]; then
     # shellcheck disable=SC1091
     . /etc/os-release
-    id="$(printf '%s' "${ID:-}" | tr '[:upper:]' '[:lower:]')"
-    like="$(printf '%s' "${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]')"
+    id="$(printf '%s' "${ID:-}" | tr '[:upper:]' '[:lower:]' | sanitize_display)"
+    like="$(printf '%s' "${ID_LIKE:-}" | tr '[:upper:]' '[:lower:]' | sanitize_display)"
   fi
 
   local family=""
@@ -675,7 +687,7 @@ HAS_TBXA=0
 TBXA_BIN="$(find_tbxa 2>/dev/null || true)"
 if [ -n "$TBXA_BIN" ]; then
   HAS_TBXA=1
-  INSTALLED_VERSION="$("$TBXA_BIN" -v 2>/dev/null | sed -n 's/.*ToolsBoXApp[[:space:]]*\([^[:space:])]*\).*/\1/p' || true)"
+  INSTALLED_VERSION="$("$TBXA_BIN" -v 2>/dev/null | sed -n 's/.*ToolsBoXApp[[:space:]]*\([^[:space:])]*\).*/\1/p' | sanitize_display || true)"
 fi
 
 if [ "$HAS_TBXA" -eq 1 ] && ! { : </dev/tty; } 2>/dev/null; then
