@@ -16,6 +16,8 @@ MENU_CURSOR_HIDDEN=0
 MENU_ACTIVE=0
 MENU_LINES=0
 SELECTED_INDEX=0
+UPDATE=""
+REINSTALL=""
 
 ui_intro() {
   printf '┌  %s\n' "$1"
