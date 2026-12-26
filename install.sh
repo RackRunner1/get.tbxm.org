@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-REPO="RackRunner1/ToolsBoXApp"
+REPO="ToolsBoXCompany/ToolsBoXApp"
 PKG_NAME="toolsboxapp"
 
 UI_OPEN=0
